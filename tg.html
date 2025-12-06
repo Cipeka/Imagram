@@ -1,0 +1,1701 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Telegram Clone V5.2 Combined Fix</title>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        /* --- Base & Scrollbar --- */
+        ::-webkit-scrollbar { width: 5px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.2); border-radius: 3px; }
+        body { font-family: 'Segoe UI', system-ui, sans-serif; background-color: #1c242f; color: white; user-select: none; overflow: hidden; }
+        
+        /* --- Animations --- */
+        @keyframes highlight { 0% { background-color: rgba(82, 136, 193, 0.5); } 100% { background-color: transparent; } }
+        .highlight-msg { animation: highlight 2s ease-out; }
+        .slide-in-right { animation: slideRight 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
+        @keyframes slideRight { from { transform: translateX(100%); } to { transform: translateX(0); } }
+        
+        /* --- Components --- */
+        .msg-bubble { max-width: 75%; position: relative; box-shadow: 0 1px 2px rgba(0,0,0,0.15); }
+        .msg-in { border-radius: 12px 12px 12px 0; }
+        .msg-out { border-radius: 12px 12px 0 12px; }
+        
+        .context-menu {
+            position: fixed; z-index: 100; background: #242f3d; 
+            border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            min-width: 180px; overflow: hidden;
+        }
+        .context-item { padding: 8px 12px; cursor: pointer; display: flex; align-items: center; font-size: 14px; }
+        .context-item:hover { background-color: #17212b; }
+        .context-item i { width: 25px; color: #8899a6; }
+
+        .sticker-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; max-height: 200px; overflow-y: auto; padding: 10px; }
+        .sticker-item { cursor: pointer; transition: transform 0.1s; }
+        .sticker-item:hover { transform: scale(1.1); }
+        
+        .custom-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.3); }
+
+        /* V-CLOAK FIX FOR INITIAL LOAD */
+        [v-cloak] { display: none; }
+        
+        /* Resizer styles */
+        .resizer {
+            width: 5px; cursor: col-resize; z-index: 50;
+            transition: background-color 0.1s;
+        }
+        .resizer:hover { background-color: #5288c1; }
+
+        /* Reaction Picker */
+        .reaction-picker {
+            position: absolute; bottom: 50px; left: 0; z-index: 60;
+            background: #242f3d; border-radius: 12px; padding: 6px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+        }
+        .reaction-picker span {
+            font-size: 24px; cursor: pointer; margin: 3px; transition: transform 0.1s;
+        }
+        .reaction-picker span:hover { transform: scale(1.3); }
+    </style>
+</head>
+<body>
+
+<div id="app" v-cloak class="h-screen flex text-sm">
+    
+    <div v-if="!currentUser" class="fixed inset-0 z-[100] flex items-center justify-center bg-[#17212b]">
+        <div class="w-96 p-8 bg-[#242f3d] rounded-xl shadow-2xl text-center">
+            <div class="mb-6 text-5xl text-[#5288c1]"><i class="fab fa-telegram"></i></div>
+            <h2 class="text-2xl font-bold mb-6">{{ isRegistering ? 'Регистрация' : 'Вход' }}</h2>
+
+            <div class="space-y-4 text-left">
+                <div class="flex bg-[#17212b] p-1 rounded-lg mb-4">
+                    <button @click="authMethod = 'email'" class="flex-1 py-1 rounded transition" :class="authMethod === 'email' ? 'bg-[#2b5278] text-white' : 'text-gray-400'">Email</button>
+                    <button @click="authMethod = 'phone'" class="flex-1 py-1 rounded transition" :class="authMethod === 'phone' ? 'bg-[#2b5278] text-white' : 'text-gray-400'">Телефон</button>
+                </div>
+
+                <div v-if="authMethod === 'email'">
+                    <label class="text-xs text-gray-400 ml-1">Email</label>
+                    <input v-model="authForm.email" type="email" placeholder="example@mail.com" class="w-full p-3 rounded bg-[#17212b] border border-gray-700 focus:border-[#5288c1] outline-none transition">
+                </div>
+                <div v-else>
+                    <label class="text-xs text-gray-400 ml-1">Телефон</label>
+                    <input v-model="authForm.phone" type="tel" placeholder="+79001234567" class="w-full p-3 rounded bg-[#17212b] border border-gray-700 focus:border-[#5288c1] outline-none transition">
+                </div>
+                <p v-if="authError" class="text-red-400 text-xs">{{ authError }}</p>
+
+                <div v-if="awaitingCode" class="animate-fade">
+                    <label class="text-xs text-gray-400 ml-1">Код из уведомления</label>
+                    <input v-model="authForm.code" type="text" class="w-full p-3 rounded bg-[#17212b] border border-gray-700 outline-none text-center tracking-widest font-mono text-xl">
+                </div>
+
+                <button v-if="!awaitingCode" @click="sendCode" class="w-full py-3 bg-[#5288c1] hover:bg-[#4676a8] rounded font-bold mt-4 text-white transition">Получить код</button>
+                <button v-else @click="verifyCode" class="w-full py-3 bg-[#5288c1] hover:bg-[#4676a8] rounded font-bold mt-4 text-white transition">Продолжить</button>
+
+                <div class="text-center mt-4 text-[#5288c1] cursor-pointer hover:underline" @click="toggleAuthMode">
+                    {{ isRegistering ? 'Уже есть аккаунт? Войти' : 'Создать аккаунт' }}
+                </div>
+            </div>
+            
+            <div v-if="savedSessions.length > 0" class="mt-8 border-t border-gray-700 pt-4">
+                <p class="text-gray-500 text-xs mb-2">Быстрый вход</p>
+                <div class="flex gap-2 justify-center flex-wrap">
+                    <div v-for="s in savedSessions" :key="s.id" @click="quickLogin(s.id)" class="w-10 h-10 rounded-full bg-gray-600 cursor-pointer overflow-hidden border-2 border-transparent hover:border-[#5288c1]" title="Нажмите для входа">
+                        <img v-if="s.avatar" :src="s.avatar" class="w-full h-full object-cover">
+                        <span v-else class="flex items-center justify-center h-full font-bold">{{ s.name[0] }}</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div v-else class="flex w-full h-full relative overflow-hidden">
+        
+        <div class="bg-[#17212b] flex flex-col border-r border-black/20 z-20 shrink-0" 
+             :class="{'w-full': isMobile && !activeChatId, 'hidden': isMobile && activeChatId}"
+             :style="{width: isMobile ? 'auto' : chatListWidth + 'px'}">
+            <div class="p-3 flex items-center gap-3">
+                <button @click="openSettings" class="text-gray-400 hover:text-white"><i class="fas fa-bars text-lg"></i></button>
+                <div class="flex-1 bg-[#242f3d] rounded-full flex items-center px-3 h-9">
+                    <i class="fas fa-search text-gray-500 mr-2 text-xs"></i>
+                    <input v-model="searchQuery" placeholder="Поиск" class="bg-transparent w-full outline-none text-sm text-white placeholder-gray-500">
+                </div>
+            </div>
+
+            <div class="flex-1 overflow-y-auto overflow-x-hidden custom-scroll relative">
+                <div v-if="archivedChatsCount > 0 && !showArchived" @click="showArchived = true" class="flex items-center p-3 cursor-pointer hover:bg-[#202b36] opacity-70">
+                    <div class="w-12 h-12 rounded-full bg-gray-600 flex items-center justify-center text-white mr-3"><i class="fas fa-archive"></i></div>
+                    <div><h4 class="font-semibold">Архив</h4><p class="text-xs text-gray-400">{{ archivedChatsCount }} чатов</p></div>
+                </div>
+                 <div v-if="showArchived" @click="showArchived = false" class="p-2 bg-[#2b5278] text-center text-xs cursor-pointer font-bold">
+                    <i class="fas fa-arrow-left"></i> Назад к чатам
+                </div>
+
+                <div v-for="chat in displayedChats" :key="chat.id" 
+                     @click="openChat(chat.id)" @contextmenu.prevent="openChatMenu($event, chat)"
+                     class="flex items-center p-2 px-3 cursor-pointer hover:bg-[#202b36] transition relative"
+                     :class="{'bg-[#2b5278]': activeChatId === chat.id}">
+                    
+                     <div @click.stop="openProfileModal(getChatUserId(chat))" class="w-12 h-12 rounded-full mr-3 shrink-0 flex items-center justify-center text-white font-bold text-lg overflow-hidden relative z-10 hover:opacity-80 transition"
+                         :style="{backgroundColor: chat.color || '#5288c1'}">
+                        <img v-if="chat.avatar" :src="chat.avatar" class="w-full h-full object-cover">
+                        <span v-else-if="chat.type === 'saved'"><i class="fas fa-bookmark"></i></span>
+                        <span v-else>{{ getInitials(chat.name) }}</span>
+                    </div>
+
+                    <div class="flex-1 min-w-0 border-b border-transparent pb-1">
+                        <div class="flex justify-between items-baseline">
+                            <h4 class="font-semibold text-white truncate text-[15px]">
+                                {{ chat.type === 'saved' ? 'Избранное' : chat.name }}
+                                <i v-if="chat.pinned && !showArchived" class="fas fa-thumbtack text-[10px] text-gray-500 rotate-45 ml-1"></i>
+                            </h4>
+                            <span class="text-xs text-gray-400 ml-2 whitespace-nowrap">{{ getLastTime(chat) }}</span>
+                        </div>
+                        <p class="text-[13px] text-gray-400 truncate h-5">
+                            <span v-if="isLastMsgMine(chat)" class="text-[#5288c1]">Вы: </span>
+                            {{ getLastMessagePreview(chat) }}
+                        </p>
+                    </div>
+
+                    <div class="flex flex-col items-end shrink-0 ml-2 space-y-1">
+                        <div v-if="chat.unreadCount > 0" class="min-w-5 h-5 bg-green-500 rounded-full flex items-center justify-center text-xs font-bold text-white px-1">
+                            {{ chat.unreadCount > 99 ? '99+' : chat.unreadCount }}
+                        </div>
+                         <div v-if="chat.mentionCount > 0" class="min-w-5 h-5 bg-red-500 rounded-lg flex items-center justify-center text-[10px] font-bold text-white px-1 relative">
+                            @
+                            <span class="absolute -bottom-1 -right-1 text-[8px] bg-[#17212b] rounded-full px-0.5">{{ chat.mentionCount }}</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <button @click="showCreateMenu = true" 
+                class="absolute left-6 w-12 h-12 bg-[#5288c1] rounded-full text-white shadow-lg hover:scale-105 transition flex items-center justify-center text-xl z-30"
+                :class="{'bottom-16': isMobile, 'bottom-6': !isMobile}">
+                <i class="fas fa-pen"></i>
+            </button>
+        </div>
+
+        <div v-if="!isMobile" class="resizer h-full bg-[#0e1621]" @mousedown="startResize('chatList')"></div>
+
+        <div class="flex-1 flex flex-col bg-[#0e1621] relative min-w-0" 
+             :style="{backgroundImage: `url(${currentUser.settings.chatBg || 'https://web.telegram.org/img/bg_0.png'})`}">
+            
+            <div v-if="activeChat" class="flex flex-col h-full">
+                <div class="h-14 bg-[#17212b] flex items-center px-4 justify-between border-b border-black/10 shrink-0 z-10">
+                    
+                    <button v-if="isMobile && activeChatId && !isSearchingChat" @click="activeChatId = null; showChatInfo = false" class="text-gray-400 hover:text-white mr-3"><i class="fas fa-arrow-left text-lg"></i></button>
+
+                    <div v-if="!isSearchingChat" class="flex items-center gap-3 overflow-hidden cursor-pointer" @click="showChatInfo = true">
+                        <div class="font-bold text-white truncate text-base">
+                            {{ activeChat.type === 'saved' ? 'Избранное' : activeChat.name }}
+                            <div class="text-xs text-gray-400 font-normal">
+                                {{ activeChat.type === 'channel' ? 'Канал' : activeChat.members.length + ' участников' }}
+                            </div>
+                        </div>
+                    </div>
+                    <div v-else class="flex-1 flex items-center bg-[#242f3d] rounded px-3 py-1 mr-4">
+                        <i class="fas fa-search text-gray-500 mr-2"></i>
+                        <input v-model="chatSearchQuery" ref="chatSearchInput" placeholder="Поиск в чате..." class="bg-transparent w-full outline-none text-white">
+                        <span class="text-xs text-gray-500">{{ filteredMessages.length }} найд.</span>
+                    </div>
+
+                    <div class="flex items-center gap-4 text-gray-400">
+                        <button @click="toggleChatSearch" :class="{'text-[#5288c1]': isSearchingChat}"><i class="fas fa-search"></i></button>
+                        <button @click.stop="openChatActionMenu($event, activeChat)"><i class="fas fa-ellipsis-v"></i></button>
+                    </div>
+                </div>
+
+                <div class="flex-1 overflow-y-auto p-4 space-y-2 custom-scroll" id="messagesContainer">
+                    <div v-for="msg in filteredMessages" :key="msg.id" :id="'msg-'+msg.id"
+                         class="flex w-full group relative"
+                         :class="[msg.senderId === currentUser.id ? 'justify-end' : 'justify-start', {'opacity-50': isSearchingChat && !msgMatchesSearch(msg)}]">
+                        
+                        <div v-if="showReactionPicker === msg.id" class="reaction-picker" :style="{right: msg.senderId === currentUser.id ? '50px' : 'auto', left: msg.senderId !== currentUser.id ? '50px' : 'auto'}" @click.stop>
+                            <span v-for="emoji in currentReactionOptions" :key="emoji" @click="reactMsg(emoji, msg)">{{ emoji }}</span>
+                        </div>
+                        
+                        <div @click.stop="openMsgMenu(msg, $event)" @contextmenu.prevent="openMsgMenu(msg, $event, true)"
+                             class="msg-bubble p-2 px-3 text-sm transition-colors"
+                             :class="[
+                                 msg.senderId === currentUser.id ? 'msg-out' : 'msg-in', 
+                                 {'highlight-msg': msg.highlighted},
+                                 isMobile ? 'cursor-pointer' : ''
+                             ]"
+                             :style="{
+                                 backgroundColor: msg.type === 'sticker' ? 'transparent' : (msg.senderId === currentUser.id ? currentUser.settings.msgOutColor : currentUser.settings.msgInColor),
+                                 fontSize: currentUser.settings.fontSize + 'px',
+                                 color: currentUser.settings.textColor,
+                                 boxShadow: msg.type === 'sticker' ? 'none' : ''
+                             }">
+                            
+                             <div v-if="msg.replyTo" @click.stop="scrollToMessage(msg.replyTo)" class="mb-1 border-l-2 border-white/40 pl-2 text-xs opacity-80 cursor-pointer hover:opacity-100">
+                                <div class="font-bold text-[#5288c1]">{{ getReplyName(msg.replyTo) }}</div>
+                                <div class="truncate">{{ getReplyText(msg.replyTo) }}</div>
+                            </div>
+
+                            <div v-if="activeChat.type === 'group' && msg.senderId !== currentUser.id" class="text-xs font-bold text-[#5288c1] mb-1">
+                                {{ getUserName(msg.senderId) }}
+                            </div>
+
+                            <div v-if="msg.type === 'text'" class="break-words whitespace-pre-wrap" v-html="renderMessageText(msg.text)"></div>
+                            <div v-else-if="['image', 'file'].includes(msg.type)" class="mb-1">
+                                <img v-if="msg.type === 'image'" :src="msg.content" @click="openMedia(msg)" class="rounded max-w-full max-h-[300px] cursor-pointer">
+                                <div v-else class="flex items-center gap-2 p-2 bg-black/30 rounded cursor-pointer" @click="openMedia(msg)">
+                                    <i class="fas fa-file text-xl text-gray-400"></i>
+                                    <div>
+                                        <div class="font-bold">{{ msg.fileName || 'Файл' }}</div>
+                                        <div class="text-xs text-gray-400">{{ msg.fileSize || '100 КБ' }}</div>
+                                        <span class="text-[10px] text-[#5288c1]">Нажмите для скачивания</span>
+                                    </div>
+                                </div>
+                            </div>
+                            <div v-else-if="msg.type === 'sticker'"><img :src="msg.content" class="w-32 h-32 object-contain hover:scale-105 transition"></div>
+                            <div v-else-if="msg.type === 'voice'" class="flex items-center gap-3 min-w-[200px] py-1">
+                                <button @click.stop="playVoice(msg.content, msg.id)" class="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center hover:bg-white/30 transition">
+                                    <i :class="playingVoiceId === msg.id ? 'fas fa-pause' : 'fas fa-play'"></i>
+                                </button>
+                                <div class="flex-1 h-1 bg-white/20 rounded overflow-hidden">
+                                    <div class="h-full bg-white w-0" :id="'progress-'+msg.id"></div>
+                                </div>
+                                <span class="text-xs opacity-70">ГС</span>
+                            </div>
+
+                            <div class="flex justify-end items-center gap-1 mt-1">
+                                <span v-if="msg.edited" class="text-[10px] opacity-60 mr-1">изм.</span>
+                                <span class="text-[10px] opacity-60">{{ formatTime(msg.timestamp) }}</span>
+                                <i v-if="msg.senderId === currentUser.id" class="fas fa-check-double text-[10px] text-[#5288c1]"></i>
+                            </div>
+                        </div>
+                        
+                        <div v-if="msg.reactions && Object.keys(msg.reactions).length" 
+                             class="absolute -bottom-3 flex gap-1 cursor-pointer"
+                             :class="msg.senderId === currentUser.id ? 'left-auto right-0' : 'left-0 right-auto'">
+                            <span v-for="(uids, emoji) in msg.reactions" :key="emoji" 
+                                  @click="reactMsg(emoji, msg)"
+                                  class="bg-[#17212b] text-xs px-1 rounded-full border border-gray-700 shadow-sm scale-75 hover:scale-90 transition">
+                                {{ emoji }} {{ uids.length }}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+
+                <div v-if="activeChat.pinnedMsgId" @click="scrollToMessage(activeChat.pinnedMsgId)" class="bg-[#17212b] px-4 py-2 flex items-center border-b border-black/10 cursor-pointer hover:bg-[#202b36] transition relative z-10">
+                    <div class="w-1 h-8 bg-[#5288c1] rounded mr-3"></div>
+                    <div class="flex-1 overflow-hidden">
+                        <div class="text-[#5288c1] font-bold text-xs">Закрепленное сообщение</div>
+                        <div class="text-gray-400 text-xs truncate">{{ getReplyText(activeChat.pinnedMsgId) }}</div>
+                    </div>
+                    <button @click.stop="unpinMessage" class="text-gray-500 hover:text-white px-2"><i class="fas fa-times"></i></button>
+                </div>
+
+                <div class="bg-[#17212b] p-3 relative z-20">
+                    <div v-if="replyingTo || editingMsg" class="flex items-center gap-3 bg-[#0e1621] p-2 rounded mb-2 border-l-4 border-[#5288c1]">
+                        <div class="flex-1 overflow-hidden text-sm">
+                            <div class="text-[#5288c1] font-bold">{{ editingMsg ? 'Редактирование' : 'Ответ ' + getReplyName(replyingTo) }}</div>
+                            <div class="truncate text-gray-400">{{ editingMsg ? editingMsg.text : getReplyText(replyingTo) }}</div>
+                        </div>
+                        <button @click="cancelReplyEdit" class="text-gray-400 hover:text-white"><i class="fas fa-times"></i></button>
+                    </div>
+
+                    <div class="flex items-end gap-2">
+                        <div class="relative flex items-center">
+                            <button @click.stop="showStickers = !showStickers" class="text-gray-400 hover:text-gray-200 p-2 text-xl"><i class="far fa-smile"></i></button>
+                            <input type="file" ref="fileInput" class="hidden" @change="handleFileUpload" accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx">
+                            <button @click="$refs.fileInput.click()" class="text-gray-400 hover:text-gray-200 p-2 text-xl"><i class="fas fa-paperclip"></i></button>
+
+                            <div v-if="showStickers" class="absolute bottom-12 left-0 bg-[#242f3d] w-64 rounded-lg shadow-2xl p-2 z-50" @click.stop>
+                                <div class="sticker-grid custom-scroll">
+                                    <img v-for="(s, i) in stickers" :key="i" :src="s" @click="sendSticker(s)" class="sticker-item w-full h-auto">
+                                </div>
+                            </div>
+                        </div>
+
+                        <textarea v-model="newMessage" @keydown.enter.prevent="sendMessage" rows="1" placeholder="Сообщение..." class="flex-1 bg-[#0e1621] text-white p-3 rounded-xl outline-none resize-none custom-scroll border border-transparent focus:border-[#5288c1]" style="min-height: 44px;"></textarea>
+
+                        <div v-if="newMessage.trim()" @click="sendMessage" class="text-[#5288c1] p-2 text-2xl cursor-pointer hover:scale-110 transition"><i class="fas fa-paper-plane"></i></div>
+                        
+                        <div v-else class="relative">
+                            <button @mousedown="startRecording" @mouseup="stopRecording" @mouseleave="cancelRecording" 
+                                    class="w-10 h-10 rounded-full flex items-center justify-center transition"
+                                    :class="isRecording ? 'bg-red-500 text-white animate-pulse' : 'text-gray-400 hover:text-white'">
+                                <i class="fas fa-microphone"></i>
+                            </button>
+                        </div>
+                    </div>
+                    <div v-if="isRecording" class="absolute -top-10 left-1/2 -translate-x-1/2 bg-red-500/80 text-white px-3 py-1 rounded-full text-xs">Запись... (Отпустите для отправки)</div>
+                </div>
+            </div>
+            
+            <div v-else class="flex flex-col items-center justify-center h-full text-gray-500 select-none">
+                <div class="bg-[#242f3d] p-4 rounded-full mb-4 text-4xl text-[#5288c1]"><i class="fas fa-comments"></i></div>
+                <p>Выберите чат</p>
+            </div>
+        </div>
+        
+        <div v-if="(showSettings || showChatInfo) && !isMobile" class="resizer h-full bg-[#0e1621]" @mousedown="startResize('rightPanel')"></div>
+    </div>
+
+    <div v-if="showSettings" class="absolute inset-0 z-40 bg-black/50" @click.self="showSettings = false">
+        <div class="absolute right-0 top-0 bottom-0 bg-[#17212b] slide-in-right flex flex-col shadow-2xl" :style="{width: isMobile ? '100%' : rightPanelWidth + 'px'}">
+            <div class="p-4 bg-[#242f3d] flex items-center gap-4">
+                <button @click="showSettings = false"><i class="fas fa-arrow-left"></i></button>
+                <span class="font-bold">Настройки</span>
+            </div>
+
+            <div class="flex border-b border-gray-700">
+                <button @click="settingsTab='profile'" :class="settingsTab==='profile'?'border-[#5288c1] text-[#5288c1]':''" class="flex-1 py-3 text-sm font-bold border-b-2 border-transparent">Профиль</button>
+                <button @click="settingsTab='chats'" :class="settingsTab==='chats'?'border-[#5288c1] text-[#5288c1]':''" class="flex-1 py-3 text-sm font-bold border-b-2 border-transparent">Чаты</button>
+                <button @click="settingsTab='reactions'" :class="settingsTab==='reactions'?'border-[#5288c1] text-[#5288c1]':''" class="flex-1 py-3 text-sm font-bold border-b-2 border-transparent">Реакции</button>
+            </div>
+            
+            <div class="flex-1 overflow-y-auto p-0">
+                <div v-if="settingsTab === 'profile'" class="p-6">
+                    <div class="flex flex-col items-center mb-6">
+                        <div class="w-24 h-24 rounded-full bg-[#5288c1] mb-3 relative group overflow-hidden flex items-center justify-center text-3xl font-bold">
+                            <img v-if="currentUser.avatar" :src="currentUser.avatar" class="w-full h-full object-cover">
+                            <span v-else>{{ currentUser.name[0] }}</span>
+                            <label class="absolute inset-0 bg-black/40 hidden group-hover:flex items-center justify-center cursor-pointer">
+                                <i class="fas fa-camera"></i>
+                                <input type="file" hidden @change="uploadAvatar" accept="image/*">
+                            </label>
+                        </div>
+                        <div class="text-xl font-bold">{{ currentUser.name }}</div>
+                        <div class="text-gray-400 text-sm">{{ currentUser.contact }}</div>
+                    </div>
+
+                    <div class="space-y-4">
+                        <div>
+                            <label class="text-[#5288c1] text-xs font-bold uppercase">Имя</label>
+                            <input v-model="currentUser.name" @change="saveUser" class="w-full bg-transparent border-b border-gray-700 py-1 focus:border-[#5288c1] outline-none">
+                        </div>
+                        <div>
+                            <label class="text-[#5288c1] text-xs font-bold uppercase">Юзернейм (@)</label>
+                            <input v-model="currentUser.handle" @change="saveUser" class="w-full bg-transparent border-b border-gray-700 py-1 focus:border-[#5288c1] outline-none">
+                        </div>
+                        <div>
+                            <label class="text-[#5288c1] text-xs font-bold uppercase">О себе</label>
+                            <input v-model="currentUser.bio" @change="saveUser" class="w-full bg-transparent border-b border-gray-700 py-1 focus:border-[#5288c1] outline-none">
+                        </div>
+                    </div>
+                    
+                    <div class="h-[1px] bg-black/20 my-4"></div>
+
+                    <h3 class="text-[#5288c1] text-xs font-bold uppercase mb-2">Приватность</h3>
+                    <label class="flex items-center justify-between cursor-pointer mb-2">
+                        <span class="text-sm">Показывать номер телефона</span>
+                        <input type="checkbox" v-model="currentUser.settings.showPhone" @change="saveUser" class="accent-[#5288c1]">
+                    </label>
+                     <label class="flex items-center justify-between cursor-pointer">
+                        <span class="text-sm">Показывать мою почту</span>
+                        <input type="checkbox" v-model="currentUser.settings.showEmail" @change="saveUser" class="accent-[#5288c1]">
+                    </label>
+
+                    <div class="h-[1px] bg-black/20 my-4"></div>
+
+                    <h3 class="text-[#5288c1] text-xs font-bold uppercase mb-2">Аккаунты ({{savedSessions.length}}/5)</h3>
+                    <div class="space-y-2">
+                        <div v-for="s in savedSessions" :key="s.id" class="flex items-center justify-between p-2 rounded hover:bg-[#2b5278] cursor-pointer" :class="{'bg-[#2b5278]': s.id === currentUser.id}" @click="quickLogin(s.id)">
+                            <div class="flex items-center gap-2">
+                                <div class="w-8 h-8 rounded-full bg-gray-600 overflow-hidden flex items-center justify-center text-xs">
+                                    <img v-if="s.avatar" :src="s.avatar" class="w-full h-full object-cover">
+                                    <span v-else>{{ s.name[0] }}</span>
+                                </div>
+                                <span class="text-sm font-semibold">{{ s.name }}</span>
+                            </div>
+                            <div v-if="s.id === currentUser.id" class="text-green-400"><i class="fas fa-check"></i></div>
+                            <button v-if="s.id !== currentUser.id" @click.stop="removeAccount(s.id)" class="text-red-400 hover:text-red-300 ml-2 text-xs">Удалить</button>
+                        </div>
+                        <button v-if="savedSessions.length < 5" @click="addNewAccount" class="w-full text-left p-2 text-[#5288c1] hover:bg-[#202b36] rounded text-sm font-bold">
+                            <i class="fas fa-plus mr-2"></i> Добавить аккаунт
+                        </button>
+                    </div>
+                </div>
+
+                <div v-if="settingsTab === 'chats'" class="p-6 space-y-6">
+                    <h3 class="text-[#5288c1] text-xs font-bold uppercase">Интерфейс чата</h3>
+                    <div>
+                        <div class="flex justify-between text-sm mb-1"><span>Размер текста</span> <span>{{ currentUser.settings.fontSize }}px</span></div>
+                        <input type="range" v-model="currentUser.settings.fontSize" @change="saveUser" min="12" max="24" class="w-full accent-[#5288c1]">
+                    </div>
+                    <div>
+                        <label class="block text-sm mb-2">Цвет моих сообщений (Исходящие)</label>
+                        <input type="color" v-model="currentUser.settings.msgOutColor" @change="saveUser" class="w-full h-10 rounded cursor-pointer bg-transparent">
+                    </div>
+                    <div>
+                        <label class="block text-sm mb-2">Цвет сообщений (Входящие)</label>
+                        <input type="color" v-model="currentUser.settings.msgInColor" @change="saveUser" class="w-full h-10 rounded cursor-pointer bg-transparent">
+                    </div>
+                    <div>
+                        <label class="block text-sm mb-2">Цвет текста</label>
+                        <input type="color" v-model="currentUser.settings.textColor" @change="saveUser" class="w-full h-10 rounded cursor-pointer bg-transparent">
+                    </div>
+                    <div>
+                        <label class="block text-sm mb-2">Фоновое изображение (URL)</label>
+                        <input type="text" v-model="currentUser.settings.chatBg" @change="saveUser" placeholder="URL изображения" class="w-full bg-[#242f3d] p-2 rounded text-sm outline-none">
+                    </div>
+                    <button @click="resetChatSettings" class="text-gray-400 text-sm hover:underline">Сбросить настройки чата</button>
+                </div>
+                
+                <div v-if="settingsTab === 'reactions'" class="p-6">
+                    <h3 class="text-[#5288c1] text-xs font-bold uppercase mb-4">Мои реакции ({{ currentUser.settings.customReactions.length }}/50)</h3>
+                    <div class="flex flex-wrap gap-2 mb-6 p-3 bg-[#242f3d] rounded-lg border border-gray-700">
+                        <div v-for="emoji in currentUser.settings.customReactions" :key="emoji" class="flex items-center bg-[#17212b] rounded-full px-3 py-1 text-lg">
+                            {{ emoji }}
+                            <button @click="removeReaction(emoji)" class="text-red-400 ml-2 text-xs hover:text-red-300"><i class="fas fa-times"></i></button>
+                        </div>
+                    </div>
+                    
+                    <h3 class="text-[#5288c1] text-xs font-bold uppercase mb-4">Добавить новую реакцию из списка</h3>
+                    <div class="flex flex-wrap gap-2 mb-4 p-2 bg-[#242f3d] rounded-lg border border-gray-700">
+                        <span v-for="emoji in SUGGESTED_REACTIONS" :key="emoji" @click="addReaction(emoji)" 
+                              class="text-2xl cursor-pointer p-1 rounded hover:bg-[#2b5278] transition"
+                              :class="{'opacity-50 cursor-not-allowed': currentUser.settings.customReactions.includes(emoji)}"
+                              :title="currentUser.settings.customReactions.includes(emoji) ? 'Уже добавлено' : 'Нажмите, чтобы добавить'">
+                            {{ emoji }}
+                        </span>
+                    </div>
+                    <p class="text-xs text-gray-400">Нажмите на эмодзи, чтобы добавить его в свой список.</p>
+                </div>
+
+            </div>
+            
+            <button @click="logout" class="p-4 bg-red-600 hover:bg-red-700 font-bold text-white shrink-0">Выход</button>
+        </div>
+    </div>
+
+    <div v-if="showChatInfo" class="absolute inset-0 bg-black/60 z-40 flex items-center justify-center" @click.self="showChatInfo = false">
+        <div class="bg-[#242f3d] w-96 rounded-xl p-6 shadow-2xl max-h-[80vh] flex flex-col">
+            <h3 class="text-xl font-bold mb-4">Информация о чате</h3>
+            <div class="flex items-center mb-6">
+                <div class="w-16 h-16 rounded-full flex items-center justify-center text-xl font-bold text-white mr-4 overflow-hidden" :style="{backgroundColor: activeChat.color || '#5288c1'}">
+                    <span v-if="activeChat.type === 'saved'"><i class="fas fa-bookmark"></i></span>
+                    <span v-else>{{ getInitials(activeChat.name) }}</span>
+                </div>
+                <div>
+                    <h4 class="font-bold text-lg">{{ activeChat.name }}</h4>
+                    <p class="text-gray-400 text-sm">{{ activeChat.type === 'channel' ? 'Канал' : activeChat.type === 'group' ? 'Группа' : 'Личный чат' }}</p>
+                </div>
+            </div>
+            <div class="flex-1 overflow-y-auto mb-4 bg-[#17212b] rounded p-2 custom-scroll">
+                <h5 class="text-xs text-gray-500 uppercase mb-2">Участники ({{ activeChat.members.length }})</h5>
+                <div v-for="memberId in activeChat.members" :key="memberId" class="flex items-center justify-between p-2 hover:bg-[#242f3d] rounded cursor-pointer" @click="openProfileModal(memberId)">
+                    <div class="flex items-center">
+                        <div class="w-8 h-8 rounded-full bg-gray-600 flex items-center justify-center text-xs mr-2">{{ getUserName(memberId)[0] }}</div>
+                        <span class="text-sm">
+                            {{ getUserName(memberId) }}
+                            <span v-if="memberId === activeChat.adminId" class="text-[#5288c1] text-xs ml-1">(admin)</span>
+                        </span>
+                    </div>
+                    <button v-if="activeChat.adminId === currentUser.id && memberId !== currentUser.id && activeChat.type !== 'saved'" @click.stop="kickUser(memberId)" class="text-red-400 text-xs hover:underline">Исключить</button>
+                </div>
+                
+                <div v-if="activeChat.adminId === currentUser.id && activeChat.type !== 'saved'" class="mt-4 border-t border-gray-700 pt-4">
+                    <h5 class="text-xs text-gray-500 uppercase mb-2">Добавить участника</h5>
+                    <div class="flex gap-2">
+                        <input v-model="inviteHandle" placeholder="@username" class="flex-1 bg-[#242f3d] p-2 rounded text-sm outline-none">
+                        <button @click="inviteUser" class="bg-[#5288c1] px-3 rounded text-sm">Добавить</button>
+                    </div>
+                </div>
+            </div>
+            <button @click="showChatInfo = false" class="mt-4 bg-[#5288c1] py-2 rounded font-bold hover:bg-[#4676a8]">Закрыть</button>
+        </div>
+    </div>
+
+    <div v-if="viewingUser" class="fixed inset-0 bg-black/60 z-50 flex items-center justify-center" @click.self="viewingUser = null">
+        <div class="bg-[#242f3d] w-80 rounded-xl p-6 shadow-2xl text-center">
+            <h3 class="text-xl font-bold mb-4">Профиль</h3>
+            <div class="w-24 h-24 rounded-full bg-[#5288c1] mx-auto mb-3 flex items-center justify-center text-3xl font-bold overflow-hidden">
+                <img v-if="viewingUser.avatar" :src="viewingUser.avatar" class="w-full h-full object-cover">
+                <span v-else>{{ viewingUser.name[0] }}</span>
+            </div>
+            <div class="text-xl font-bold">{{ viewingUser.name }}</div>
+            <div class="text-gray-400 text-sm mb-4">@{{ viewingUser.handle }}</div>
+            
+            <p v-if="viewingUser.bio" class="text-sm mb-4 bg-[#17212b] p-3 rounded text-left">{{ viewingUser.bio }}</p>
+
+            <div class="text-left space-y-2 text-sm">
+                <div v-if="viewingUser.settings.showPhone" class="text-gray-300"><i class="fas fa-phone mr-2 text-[#5288c1]"></i> {{ viewingUser.contact }}</div>
+                <div v-if="viewingUser.email && viewingUser.settings.showEmail" class="text-gray-300"><i class="fas fa-envelope mr-2 text-[#5288c1]"></i> {{ viewingUser.email }}</div>
+            </div>
+
+            <button v-if="viewingUser.id !== currentUser.id" @click="startDirectChatFromProfile(viewingUser); viewingUser = null" class="mt-4 w-full bg-[#5288c1] py-2 rounded font-bold hover:bg-[#4676a8]">Начать чат</button>
+        </div>
+    </div>
+
+    <div v-if="showCreateMenu" class="absolute inset-0 bg-black/50 z-50 flex items-center justify-center" @click.self="showCreateMenu = false">
+        <div class="bg-[#17212b] w-96 rounded-xl p-6 shadow-2xl">
+            <h3 class="text-xl font-bold mb-4">Новый чат / Добавить контакт</h3>
+            <h4 class="text-sm font-bold mb-2 text-gray-300">Начать личный чат (DM)</h4>
+            <div class="flex gap-2 mb-4">
+                <input v-model="contactSearch" class="flex-1 bg-[#242f3d] p-3 rounded text-white outline-none" placeholder="@username или +7900... (для DM)">
+                <button @click="startDirectChat" class="bg-[#5288c1] px-3 rounded text-sm shrink-0">Найти</button>
+            </div>
+            <p v-if="contactSearchError" class="text-red-400 text-xs mb-4">{{ contactSearchError }}</p>
+
+            <h4 class="text-sm font-bold mb-2 text-gray-300">Создать Группу/Канал</h4>
+            <input v-model="newChatName" class="w-full bg-[#242f3d] p-3 rounded mb-4 text-white outline-none" placeholder="Название чата / Канала">
+            <div class="flex gap-2 mb-4">
+                <button @click="newChatType = 'group'" :class="newChatType === 'group' ? 'bg-[#5288c1]' : 'bg-[#242f3d]'" class="flex-1 py-2 rounded text-sm">Группа</button>
+                <button @click="newChatType = 'channel'" :class="newChatType === 'channel' ? 'bg-[#5288c1]' : 'bg-[#242f3d]'" class="flex-1 py-2 rounded text-sm">Канал</button>
+            </div>
+            <button @click="createChat" class="w-full py-2 bg-[#5288c1] rounded">Создать</button>
+        </div>
+    </div>
+
+    <div v-if="ctxMenu.show && ctxMenu.type === 'msg'" class="context-menu" :style="{top: ctxMenu.y + 'px', left: ctxMenu.x + 'px'}" @click.stop>
+        <div @click="ctxAction('reply')" class="context-item"><i class="fas fa-reply"></i> Ответить</div>
+        <div @click="showReactionPicker = ctxMenu.data.id" class="context-item"><i class="far fa-smile"></i> Реакция</div>
+        <div v-if="ctxMenu.data.senderId === currentUser.id" @click="ctxAction('edit')" class="context-item"><i class="fas fa-edit"></i> Редактировать</div>
+        <div v-if="!activeChat.pinnedMsgId || activeChat.pinnedMsgId !== ctxMenu.data.id" @click="ctxAction('pin')" class="context-item"><i class="fas fa-thumbtack"></i> Закрепить</div>
+        <div @click="ctxAction('delete')" class="context-item text-red-400"><i class="fas fa-trash-alt"></i> Удалить (для себя)</div>
+        <div v-if="ctxMenu.data.senderId === currentUser.id" @click="ctxAction('deleteForAll')" class="context-item text-red-400"><i class="fas fa-user-times"></i> Удалить (для всех)</div>
+    </div>
+
+    <div v-if="ctxMenu.show && ctxMenu.type === 'chat'" class="context-menu" :style="{top: ctxMenu.y + 'px', left: ctxMenu.x + 'px'}" @click.stop>
+        <div @click="chatAction('pin')" class="context-item"><i :class="ctxMenu.data.pinned ? 'fas fa-thumbtack text-red-400 rotate-90' : 'fas fa-thumbtack'"></i> {{ ctxMenu.data.pinned ? 'Открепить' : 'Закрепить' }}</div>
+        <div v-if="!isArchived(ctxMenu.data)" @click="chatAction('archive')" class="context-item"><i class="fas fa-archive"></i> В архив</div>
+        <div v-else @click="chatAction('unarchive')" class="context-item"><i class="fas fa-undo"></i> Разархивировать</div>
+        <div @click="chatAction('mute')" class="context-item"><i class="fas fa-bell-slash"></i> Отключить уведомления</div>
+        <div @click="chatAction('deleteChat')" class="context-item text-red-400"><i class="fas fa-trash-alt"></i> Удалить чат</div>
+    </div>
+    
+    <div v-if="ctxMenu.show && ctxMenu.type === 'chatActions'" class="context-menu" :style="{top: ctxMenu.y + 'px', left: ctxMenu.x + 'px'}" @click.stop>
+        <div @click="showChatInfo = true" class="context-item"><i class="fas fa-info-circle"></i> Инфо о чате</div>
+        <div @click="chatAction('mute')" class="context-item"><i class="fas fa-bell-slash"></i> Отключить</div>
+        <div @click="chatAction('clearHistory')" class="context-item text-red-400"><i class="fas fa-eraser"></i> Очистить историю</div>
+    </div>
+
+    <div v-if="viewingMedia" class="fixed inset-0 bg-black/90 z-[100] flex flex-col items-center justify-center p-8" @click.self="viewingMedia = null">
+        <div class="absolute top-4 right-4 text-white text-2xl space-x-4">
+            <a :href="viewingMedia.content" :download="viewingMedia.fileName || 'file.dat'" class="text-gray-400 hover:text-white transition">
+                <i class="fas fa-download cursor-pointer"></i>
+            </a>
+            <button @click="viewingMedia = null" class="text-gray-400 hover:text-white transition"><i class="fas fa-times"></i></button>
+        </div>
+        <div v-if="viewingMedia.type === 'image'" class="max-w-full max-h-full">
+            <img :src="viewingMedia.content" class="max-w-full max-h-[80vh] object-contain rounded-lg shadow-2xl">
+        </div>
+        <div v-else class="text-center text-white p-8 bg-[#242f3d] rounded-lg">
+            <i class="fas fa-file text-6xl mb-4 text-[#5288c1]"></i>
+            <p class="text-xl font-bold">{{ viewingMedia.fileName || 'Файл' }}</p>
+            <p class="text-sm text-gray-400">{{ viewingMedia.fileSize || 'Неизвестный размер' }}</p>
+            <a :href="viewingMedia.content" :download="viewingMedia.fileName || 'file.dat'" class="mt-4 inline-block bg-[#5288c1] py-2 px-4 rounded text-sm hover:bg-[#4676a8]">Скачать</a>
+        </div>
+    </div>
+</div>
+
+<script>
+    const { createApp, ref, reactive, computed, onMounted, nextTick, watch } = Vue;
+
+    const DEFAULT_SETTINGS = {
+        fontSize: 14,
+        msgOutColor: '#2b5278',
+        msgInColor: '#182533',
+        textColor: '#ffffff',
+        chatBg: '',
+        showPhone: true,
+        showEmail: false,
+        reactionsPerRow: 8,
+        customReactions: ['👍','❤️','🔥','💩','😭','🤯','🎉','😈'],
+    };
+
+    const SUGGESTED_REACTIONS = ['😄', '😂', '😍', '🤔', '🥳', '😎', '😴', '🙈', '🐈', '🐕', '🤯', '💯', '👏', '💔', '👍', '👎', '🎉', '😢', '🤨', '🤓', '😇', '🤫', '🤪', '😡', '🤮'];
+
+    const MAX_FILE_SIZE = 500000; // 500 KB limit for simulation
+    const DEFAULT_RIGHT_PANEL_WIDTH = 380;
+    
+    // Initial Data
+    const initialUsers = [
+        { id: 1, name: 'Alice', contact: '+79001112233', handle: '@alice', email: 'alice@example.com', avatar: 'https://i.pravatar.cc/150?img=1', bio: 'Product designer. Lover of coffee and good books.', settings: {...DEFAULT_SETTINGS, customReactions: [...DEFAULT_SETTINGS.customReactions]} },
+        { id: 2, name: 'Bob', contact: '+79004445566', handle: '@bob', email: 'bob@example.com', avatar: 'https://i.pravatar.cc/150?img=2', bio: 'Software engineer. Always coding.', settings: {...DEFAULT_SETTINGS, customReactions: [...DEFAULT_SETTINGS.customReactions]} },
+        { id: 3, name: 'Charlie', contact: 'charlie@example.com', handle: '@charlie', email: 'charlie@example.com', avatar: 'https://i.pravatar.cc/150?img=3', bio: 'Travel enthusiast and blogger.', settings: {...DEFAULT_SETTINGS, customReactions: [...DEFAULT_SETTINGS.customReactions]} },
+    ];
+    
+    const initialChats = [
+        // Alice (1) & Bob (2)
+        { id: 101, type: 'dm', name: 'Alice & Bob', members: [1, 2], color: '#5288c1', lastActivity: Date.now() - 3600000, pinned: true, archivedFor: [], unreadCount: 2, mentionCount: 0 },
+        // Group with all
+        { id: 102, type: 'group', name: 'Vue Devs', members: [1, 2, 3], adminId: 1, color: '#e85293', lastActivity: Date.now() - 60000, pinned: false, archivedFor: [], unreadCount: 0, mentionCount: 1, pinnedMsgId: 9005 },
+        // Channel with Alice (1) & Charlie (3)
+        { id: 103, type: 'channel', name: 'JS News', members: [1, 3], adminId: 3, color: '#f7931a', lastActivity: Date.now() - 1200000, pinned: false, archivedFor: [], unreadCount: 15, mentionCount: 0 },
+        // DM Alice (1) & Charlie (3)
+        { id: 104, type: 'dm', name: 'Alice & Charlie', members: [1, 3], color: '#56c2e7', lastActivity: Date.now() - 180000, pinned: false, archivedFor: [], unreadCount: 0, mentionCount: 0 },
+        // Bob (2) & Charlie (3) - new chat
+        { id: 105, type: 'dm', name: 'Bob & Charlie', members: [2, 3], color: '#ff6666', lastActivity: Date.now() - 50000, pinned: false, archivedFor: [], unreadCount: 0, mentionCount: 0 },
+    ];
+
+    const initialMessages = [
+        { id: 9001, chatId: 101, senderId: 2, text: 'Привет! Как дела?', type: 'text', timestamp: Date.now() - 3610000, reactions: { '👍': [1] } },
+        { id: 9002, chatId: 101, senderId: 1, text: 'Отлично, а у тебя?', type: 'text', timestamp: Date.now() - 3605000, edited: true },
+        { id: 9003, chatId: 101, senderId: 2, text: 'Тоже хорошо! Нужно доделать проект на этой неделе.', type: 'text', timestamp: Date.now() - 3600000, replyTo: 9002 },
+        { id: 9004, chatId: 102, senderId: 2, text: 'Кто-нибудь видел статью про Vue 4?', type: 'text', timestamp: Date.now() - 65000, reactions: { '🔥': [1, 3] } },
+        { id: 9005, chatId: 102, senderId: 1, text: 'Да, вот ссылка: https://vuejs.org/guide/extras/teleport.html', type: 'text', timestamp: Date.now() - 60000 },
+        { id: 9006, chatId: 103, senderId: 3, text: 'Новая версия Tailwind CSS вышла!', type: 'text', timestamp: Date.now() - 1200000 },
+        { id: 9007, chatId: 104, senderId: 3, text: 'Отправляю тебе этот стикер', type: 'text', timestamp: Date.now() - 180000 },
+        { id: 9008, chatId: 104, senderId: 3, content: 'https://cdn-icons-png.flaticon.com/512/4712/4712009.png', type: 'sticker', timestamp: Date.now() - 179000 },
+        { id: 9009, chatId: 102, senderId: 3, text: 'Привет! @alice', type: 'text', timestamp: Date.now() - 50000 },
+        { id: 9010, chatId: 105, senderId: 2, text: 'Hey Charlie, are you free this afternoon?', type: 'text', timestamp: Date.now() - 50000 },
+    ];
+
+    const STORAGE_PREFIX = 'tg_v4_';
+
+    const users = ref(JSON.parse(localStorage.getItem(STORAGE_PREFIX + 'users')) || initialUsers);
+    const chats = ref(JSON.parse(localStorage.getItem(STORAGE_PREFIX + 'chats')) || initialChats);
+    const messages = ref(JSON.parse(localStorage.getItem(STORAGE_PREFIX + 'messages')) || initialMessages);
+    const savedSessions = ref(JSON.parse(localStorage.getItem(STORAGE_PREFIX + 'sessions_list')) || initialUsers.map(u => ({ id: u.id, name: u.name, avatar: u.avatar })));
+
+    const currentSessionId = localStorage.getItem(STORAGE_PREFIX + 'current_session') ? JSON.parse(localStorage.getItem(STORAGE_PREFIX + 'current_session')) : null;
+    const currentUser = ref(users.value.find(u => u.id === currentSessionId) || null);
+
+    // Auth state
+    const isRegistering = ref(false);
+    const authForm = reactive({ email: '', phone: '', code: '' });
+    const authMethod = ref('email'); // 'email' or 'phone'
+    const authError = ref('');
+    const awaitingCode = ref(false);
+    const generatedCode = ref('');
+
+    // Chat state
+    const activeChatId = ref(null);
+    const newMessage = ref('');
+    const searchQuery = ref('');
+    const chatSearchQuery = ref('');
+    const isSearchingChat = ref(false);
+    const replyingTo = ref(null);
+    const editingMsg = ref(null);
+    const mediaRecorder = ref(null);
+    const audioChunks = ref([]);
+    const isRecording = ref(false);
+    const playingVoiceId = ref(null);
+    const showStickers = ref(false);
+    const newReactionInput = ref('');
+    const showReactionPicker = ref(null);
+
+    // UI state
+    const showSettings = ref(false);
+    const showChatInfo = ref(false);
+    const viewingUser = ref(null);
+    const showCreateMenu = ref(false);
+    const newChatName = ref('');
+    const newChatType = ref('group');
+    const contactSearch = ref('');
+    const contactSearchError = ref('');
+    const inviteHandle = ref('');
+    const showArchived = ref(false);
+    const ctxMenu = reactive({ show: false, x: 0, y: 0, type: '', data: null });
+    const viewingMedia = ref(null);
+
+    // Resizing
+    const chatListWidth = ref(320);
+    const rightPanelWidth = ref(DEFAULT_RIGHT_PANEL_WIDTH);
+    const isResizing = ref(null);
+
+    // Device Detection (П.7)
+    const isMobile = computed(() => window.innerWidth < 768);
+
+    // Assets
+    const stickers = [
+        'https://cdn-icons-png.flaticon.com/512/4712/4712009.png',
+        'https://cdn-icons-png.flaticon.com/512/4712/4712027.png',
+        'https://cdn-icons-png.flaticon.com/512/4712/4712109.png',
+        'https://cdn-icons-png.flaticon.com/512/4712/4712139.png',
+        'https://cdn-icons-png.flaticon.com/512/4712/4712038.png',
+        'https://cdn-icons-png.flaticon.com/512/190/190647.png',
+        'https://cdn-icons-png.flaticon.com/512/190/190656.png',
+        'https://cdn-icons-png.flaticon.com/512/190/190651.png'
+    ];
+
+    // --- INIT & SYNC ---
+    const createSavedMessagesChat = (userId) => { // (П.5)
+        const savedChatId = 'saved_' + userId;
+        const existing = chats.value.find(c => c.id === savedChatId);
+        if (!existing) {
+            const newChat = { 
+                id: savedChatId, 
+                type: 'saved', 
+                name: 'Избранное', 
+                members: [userId], 
+                adminId: userId, 
+                color: '#5288c1', 
+                lastActivity: Date.now(), 
+                pinned: true,
+                archivedFor: [], 
+                created: Date.now(), 
+                unreadCount: 0, 
+                mentionCount: 0 
+            };
+            chats.value.push(newChat);
+        }
+        // Ensure "Избранное" is always pinned
+        const savedChat = chats.value.find(c => c.id === savedChatId);
+        if (savedChat && !savedChat.pinned) {
+            savedChat.pinned = true;
+        }
+    };
+
+    const loadData = (setInitialUser = true) => {
+        const prevActiveChatId = activeChatId.value;
+        const prevCurrentUser = currentUser.value ? currentUser.value.id : null;
+
+        users.value = JSON.parse(localStorage.getItem(STORAGE_PREFIX + 'users')) || initialUsers;
+        chats.value = JSON.parse(localStorage.getItem(STORAGE_PREFIX + 'chats')) || initialChats;
+        messages.value = JSON.parse(localStorage.getItem(STORAGE_PREFIX + 'messages')) || initialMessages;
+        savedSessions.value = JSON.parse(localStorage.getItem(STORAGE_PREFIX + 'sessions_list')) || initialUsers.map(u => ({ id: u.id, name: u.name, avatar: u.avatar }));
+
+        const currentSessionId = localStorage.getItem(STORAGE_PREFIX + 'current_session') ? JSON.parse(localStorage.getItem(STORAGE_PREFIX + 'current_session')) : null;
+        currentUser.value = users.value.find(u => u.id === currentSessionId) || null;
+
+        if (currentUser.value && setInitialUser) {
+            createSavedMessagesChat(currentUser.value.id); // (П.5)
+        }
+        
+        // Re-check active chat and scroll if needed after data reload (Req 4)
+        if (currentUser.value && currentUser.value.id === prevCurrentUser && prevActiveChatId) {
+            activeChatId.value = prevActiveChatId;
+            nextTick(scrollBottom);
+        }
+    };
+
+    onMounted(() => {
+        loadData();
+        window.addEventListener('storage', (e) => {
+            if (e.key.startsWith(STORAGE_PREFIX) && e.key !== STORAGE_PREFIX + 'current_session') {
+                loadData(false);
+            }
+        });
+        document.addEventListener('click', (e) => {
+            if (ctxMenu.show) {
+                const target = e.target;
+                if (!target.closest('.context-menu')) {
+                    ctxMenu.show = false; // (Req 1: Context Menu Dismissal)
+                }
+            }
+            if (showStickers.value && !e.target.closest('.sticker-grid') && !e.target.closest('button i.far.fa-smile')) {
+                showStickers.value = false;
+            }
+            if (showReactionPicker.value && !e.target.closest('.reaction-picker')) {
+                showReactionPicker.value = null;
+            }
+        });
+
+        // Resizer handlers
+        document.addEventListener('mousemove', handleResize);
+        document.addEventListener('mouseup', stopResize);
+        
+        // Mobile back action on settings/info close
+        watch(activeChatId, (newId) => {
+            if (isMobile.value && newId) {
+                 showSettings.value = false;
+                 showChatInfo.value = false;
+            }
+        });
+    });
+
+    const saveData = () => {
+        const currentUserId = currentUser.value ? currentUser.value.id : null;
+        localStorage.setItem(STORAGE_PREFIX + 'users', JSON.stringify(users.value.map(u => ({
+            ...u,
+            // Only save the current user's settings, others get default.
+            settings: u.id === currentUserId ? u.settings : DEFAULT_SETTINGS,
+        }))));
+        localStorage.setItem(STORAGE_PREFIX + 'chats', JSON.stringify(chats.value));
+        localStorage.setItem(STORAGE_PREFIX + 'messages', JSON.stringify(messages.value));
+        
+        // This ensures the storage event fires, allowing other tabs to sync
+        localStorage.setItem(STORAGE_PREFIX + 'last_sync', Date.now()); 
+    };
+
+    const saveSession = () => {
+        if (currentUser.value) {
+            localStorage.setItem(STORAGE_PREFIX + 'current_session', JSON.stringify(currentUser.value.id));
+            const existingIdx = savedSessions.value.findIndex(s => s.id === currentUser.value.id);
+            const sInfo = { id: currentUser.value.id, name: currentUser.value.name, avatar: currentUser.value.avatar };
+            if (existingIdx >= 0) savedSessions.value[existingIdx] = sInfo;
+            else savedSessions.value.push(sInfo);
+            localStorage.setItem(STORAGE_PREFIX + 'sessions_list', JSON.stringify(savedSessions.value));
+        } else {
+            localStorage.removeItem(STORAGE_PREFIX + 'current_session');
+        }
+    };
+
+    // --- AUTH ---
+    const validateInput = () => {
+        const contact = authMethod.value === 'email' ? authForm.email : authForm.phone;
+        if (authMethod.value === 'email') {
+            if (!/\S+@\S+\.\S+/.test(authForm.email)) return "Неверный Email";
+        } else {
+            if (!/^\+?[0-9]{10,15}$/.test(authForm.phone)) return "Неверный формат телефона (цифры, 10-15 симв.)";
+        }
+        return null;
+    };
+
+    const sendCode = () => { // (П.6)
+        const contact = authMethod.value === 'email' ? authForm.email : authForm.phone;
+        authError.value = validateInput() || '';
+        if (authError.value) return;
+
+        const existing = users.value.find(u => u.contact === contact);
+        if (isRegistering.value && existing) return authError.value = "Пользователь уже существует";
+        if (!isRegistering.value && !existing) return authError.value = "Пользователь не найден";
+
+        generatedCode.value = Math.floor(10000 + Math.random() * 90000).toString();
+        awaitingCode.value = true;
+        // Симуляция отправки кода на почту/телефон (П.6)
+        console.log(`[SIMULATED EMAIL/SMS] Ваш код для ${contact}: ${generatedCode.value}`);
+    };
+
+    const verifyCode = () => {
+        if (authForm.code !== generatedCode.value) {
+            authError.value = "Неверный код";
+            authForm.code = '';
+            return;
+        }
+
+        const contact = authMethod.value === 'email' ? authForm.email : authForm.phone;
+        let user = users.value.find(u => u.contact === contact);
+
+        if (isRegistering.value && !user) {
+            const newUser = {
+                id: Date.now(),
+                name: authMethod.value === 'email' ? 'New User' : 'New Contact',
+                contact: contact,
+                handle: `@user${users.value.length + 1}`,
+                email: authMethod.value === 'email' ? contact : '',
+                avatar: null,
+                bio: '',
+                settings: { ...DEFAULT_SETTINGS }
+            };
+            users.value.push(newUser);
+            user = newUser;
+            createSavedMessagesChat(newUser.id); // (П.5)
+        }
+
+        currentUser.value = user;
+        saveData();
+        saveSession();
+        resetAuthForm();
+        awaitingCode.value = false;
+        authError.value = '';
+    };
+
+    const resetAuthForm = () => {
+        authForm.email = '';
+        authForm.phone = '';
+        authForm.code = '';
+        authError.value = '';
+        generatedCode.value = '';
+        awaitingCode.value = false;
+    };
+
+    const toggleAuthMode = () => {
+        isRegistering.value = !isRegistering.value;
+        resetAuthForm();
+    };
+
+    const quickLogin = (id) => {
+        const user = users.value.find(u => u.id === id);
+        if (user) {
+            currentUser.value = user;
+            saveData();
+            saveSession();
+            createSavedMessagesChat(user.id); // (П.5)
+        }
+    };
+
+    const logout = () => {
+        currentUser.value = null;
+        showSettings.value = false;
+        activeChatId.value = null;
+        saveSession();
+        resetAuthForm();
+    };
+
+    const addNewAccount = () => {
+        if (savedSessions.value.length >= 5) return alert('Достигнут лимит в 5 аккаунтов.');
+        currentUser.value = null;
+        showSettings.value = false;
+        isRegistering.value = false;
+        authForm.email = '';
+        authForm.phone = '';
+    };
+
+    const saveUser = () => {
+        const idx = users.value.findIndex(u => u.id === currentUser.value.id);
+        if (idx !== -1) users.value[idx] = currentUser.value;
+        saveData();
+        saveSession();
+    };
+
+    const uploadAvatar = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const r = new FileReader();
+        r.onload = (evt) => {
+            currentUser.value.avatar = evt.target.result;
+            saveUser();
+        };
+        r.readAsDataURL(file);
+    };
+
+    const resetChatSettings = () => {
+        Object.assign(currentUser.value.settings, {
+            fontSize: DEFAULT_SETTINGS.fontSize,
+            msgOutColor: DEFAULT_SETTINGS.msgOutColor,
+            msgInColor: DEFAULT_SETTINGS.msgInColor,
+            textColor: DEFAULT_SETTINGS.textColor,
+            chatBg: DEFAULT_SETTINGS.chatBg,
+        });
+        saveUser();
+    };
+
+    // --- CHAT & USER MANAGEMENT ---
+    const isArchived = (chat) => {
+        return chat.archivedFor && chat.archivedFor.includes(currentUser.value.id);
+    };
+
+    const startDirectChat = () => {
+        contactSearchError.value = '';
+        const search = contactSearch.value.trim();
+        if (!search) return;
+
+        const isHandle = search.startsWith('@');
+        const searchKey = isHandle ? 'handle' : 'contact';
+        const searchValue = isHandle ? search.toLowerCase().substring(1) : search; // Removed @
+
+        let user = users.value.find(u => 
+            (isHandle && u.handle.toLowerCase() === '@' + searchValue) || 
+            (!isHandle && u.contact === searchValue)
+        );
+
+        if (!user) {
+            contactSearchError.value = `Пользователь с ${search} не найден.`;
+            return;
+        }
+        if (user.id === currentUser.value.id) {
+            contactSearchError.value = `Это ваш аккаунт!`;
+            openChat('saved_'+currentUser.value.id);
+            return;
+        }
+
+        startDirectChatFromProfile(user);
+        showCreateMenu.value = false;
+        contactSearch.value = '';
+    };
+
+    const startDirectChatFromProfile = (user) => {
+        const exist = chats.value.find(c => c.type === 'dm' && c.members.includes(currentUser.value.id) && c.members.includes(user.id) && c.members.length === 2);
+        if (exist) {
+            openChat(exist.id);
+        } else {
+            const newChat = {
+                id: Date.now(),
+                type: 'dm',
+                name: user.name,
+                members: [currentUser.value.id, user.id],
+                color: '#'+Math.floor(Math.random()*16777215).toString(16),
+                lastActivity: Date.now(),
+                pinned: false,
+                archivedFor: [],
+                created: Date.now(),
+                unreadCount: 0,
+                mentionCount: 0
+            };
+            chats.value.push(newChat);
+            openChat(newChat.id);
+            saveData();
+        }
+    };
+
+    const openSettings = () => {
+        showSettings.value = true;
+        showChatInfo.value = false;
+        activeChatId.value = null; // Close chat on mobile when opening settings
+    }
+    
+    // (П.1) Модификация openChat для мобильных устройств
+    const openChat = (id) => {
+        activeChatId.value = id;
+        if (isMobile.value) {
+            showSettings.value = false;
+            showChatInfo.value = false;
+        }
+        
+        // Reset unread/mention count
+        const chat = chats.value.find(c => c.id === id);
+        if (chat) {
+            chat.unreadCount = 0;
+            chat.mentionCount = 0;
+            saveData();
+        }
+        nextTick(scrollBottom);
+    };
+
+    const createChat = () => {
+        if (!newChatName.value) return;
+        const nc = { 
+            id: Date.now(), 
+            type: newChatType.value, 
+            name: newChatName.value, 
+            members: [currentUser.value.id], 
+            adminId: currentUser.value.id, 
+            color: '#'+Math.floor(Math.random()*16777215).toString(16), 
+            lastActivity: Date.now(), 
+            pinned: false, 
+            archivedFor: [], 
+            created: Date.now(),
+            unreadCount: 0, 
+            mentionCount: 0 
+        };
+        chats.value.push(nc);
+        openChat(nc.id);
+        showCreateMenu.value = false;
+        newChatName.value = '';
+        saveData();
+    };
+
+    const inviteUser = () => {
+        if (!inviteHandle.value.startsWith('@')) inviteHandle.value = '@' + inviteHandle.value;
+        const user = users.value.find(u => u.handle === inviteHandle.value);
+        if (!user) return alert('Пользователь не найден');
+        if (activeChat.value.members.includes(user.id)) return alert('Уже в чате');
+        
+        activeChat.value.members.push(user.id);
+        messages.value.push({
+            id: Date.now(),
+            chatId: activeChat.value.id,
+            senderId: currentUser.value.id,
+            text: `добавил(а) ${user.name}`,
+            type: 'service',
+            timestamp: Date.now()
+        });
+        inviteHandle.value = '';
+        saveData();
+    };
+
+    const kickUser = (id) => {
+        if (!confirm('Исключить пользователя?')) return;
+        const idx = activeChat.value.members.indexOf(id);
+        if (idx !== -1) activeChat.value.members.splice(idx, 1);
+        
+        const user = users.value.find(u => u.id === id);
+        messages.value.push({
+            id: Date.now(),
+            chatId: activeChat.value.id,
+            senderId: currentUser.value.id,
+            text: `исключил(а) ${user.name}`,
+            type: 'service',
+            timestamp: Date.now()
+        });
+        saveData();
+    };
+
+    // --- MESSAGING ---
+    const sendMessage = () => {
+        if (!activeChatId.value || (!newMessage.value.trim() && !editingMsg.value)) return;
+
+        if (editingMsg.value) {
+            const msg = messages.value.find(m => m.id === editingMsg.value.id);
+            if (msg) {
+                msg.text = newMessage.value;
+                msg.edited = true;
+                saveData();
+            }
+            editingMsg.value = null;
+        } else {
+            pushMessage('text', null);
+        }
+
+        newMessage.value = '';
+        replyingTo.value = null;
+        nextTick(scrollBottom);
+    };
+
+    const handleFileUpload = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        if (file.size > MAX_FILE_SIZE) {
+            return alert(`Файл слишком большой! Лимит: ${MAX_FILE_SIZE / 1000} KB`);
+        }
+
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+            const base64Content = evt.target.result;
+            const type = file.type.startsWith('image/') ? 'image' : 'file';
+
+            pushMessage(type, base64Content, {
+                fileName: file.name,
+                fileSize: (file.size / 1024).toFixed(2) + ' КБ'
+            });
+        };
+        reader.readAsDataURL(file);
+    };
+
+    const sendSticker = (url) => {
+        pushMessage('sticker', url);
+        showStickers.value = false;
+    };
+
+    const pushMessage = (type, content, metadata = {}) => {
+        const msg = {
+            id: Date.now(),
+            chatId: activeChatId.value,
+            senderId: currentUser.value.id,
+            text: (type === 'text' || type === 'image') ? newMessage.value : '',
+            content: content,
+            type: type,
+            replyTo: replyingTo.value ? replyingTo.value.id : null,
+            timestamp: Date.now(),
+            reactions: {},
+            deletedFor: [],
+            ...metadata
+        };
+        messages.value.push(msg);
+
+        const cIdx = chats.value.findIndex(c => c.id === activeChatId.value);
+        if (cIdx !== -1) {
+            chats.value[cIdx].lastActivity = Date.now();
+            chats.value[cIdx].lastMessage = msg.text || `[${type}]`; // Update last message
+        }
+
+        // Simulate message receipt for DMs/Groups if not 'saved'
+        if (activeChat.value.type !== 'saved' && activeChat.value.members.length > 1) {
+            const recipients = activeChat.value.members.filter(id => id !== currentUser.value.id);
+            // Simulate a push notification/unread count update
+            recipients.forEach(recipientId => {
+                const recipientChat = chats.value.find(c => c.members.includes(recipientId) && c.id === activeChat.value.id);
+                if (recipientChat) {
+                    recipientChat.unreadCount = (recipientChat.unreadCount || 0) + 1;
+                    // Simulate mention if needed (simple check)
+                    if (msg.text && msg.text.toLowerCase().includes('@' + users.value.find(u => u.id === recipientId).handle.toLowerCase())) {
+                        recipientChat.mentionCount = (recipientChat.mentionCount || 0) + 1;
+                    }
+                }
+            });
+        }
+        
+        saveData();
+        nextTick(scrollBottom);
+    };
+
+    // --- VOICE ---
+    const startRecording = async () => {
+        if(isMobile.value) return; 
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            mediaRecorder.value = new MediaRecorder(stream);
+            audioChunks.value = [];
+            mediaRecorder.value.ondataavailable = e => audioChunks.value.push(e.data);
+            mediaRecorder.value.start();
+            isRecording.value = true;
+        } catch (e) {
+            alert('Нет доступа к микрофону!');
+        }
+    };
+
+    const stopRecording = () => {
+        if (!mediaRecorder.value || !isRecording.value) return;
+        mediaRecorder.value.stop();
+        mediaRecorder.value.onstop = () => {
+            const blob = new Blob(audioChunks.value, { type: 'audio/webm' });
+            const reader = new FileReader();
+            reader.readAsDataURL(blob);
+            reader.onloadend = () => {
+                pushMessage('voice', reader.result);
+            };
+            isRecording.value = false;
+            const tracks = mediaRecorder.value.stream.getTracks();
+            tracks.forEach(track => track.stop());
+        };
+    };
+
+    const cancelRecording = () => {
+        if (!isRecording.value) return;
+        mediaRecorder.value.stop();
+        isRecording.value = false;
+        const tracks = mediaRecorder.value.stream.getTracks();
+        tracks.forEach(track => track.stop());
+    };
+
+    const playVoice = (url, msgId) => {
+        if (playingVoiceId.value === msgId) {
+            playingVoiceId.value = null;
+            return;
+        }
+        
+        if (playingVoiceId.value) {
+            // Stop current playing audio
+            playingVoiceId.value = null;
+        }
+        
+        const audio = new Audio(url);
+        audio.onplay = () => { playingVoiceId.value = msgId; };
+        audio.onended = () => { playingVoiceId.value = null; };
+        audio.ontimeupdate = () => {
+            const progressDiv = document.getElementById('progress-'+msgId);
+            if (progressDiv) {
+                progressDiv.style.width = (audio.currentTime / audio.duration * 100) + '%';
+            }
+        };
+        audio.play().catch(e => console.error('Audio playback failed', e));
+    };
+
+    // --- UI/UX ---
+    const scrollBottom = () => {
+        const container = document.getElementById('messagesContainer');
+        if (container) {
+            container.scrollTop = container.scrollHeight;
+        }
+    };
+
+    const scrollToMessage = (msgId) => {
+        const element = document.getElementById('msg-'+msgId);
+        if (element) {
+            element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            element.classList.add('highlight-msg');
+            setTimeout(() => {
+                element.classList.remove('highlight-msg');
+            }, 2000);
+        }
+    };
+
+    const openMedia = (msg) => {
+        viewingMedia.value = msg;
+    };
+
+    const toggleChatSearch = () => {
+        isSearchingChat.value = !isSearchingChat.value;
+        chatSearchQuery.value = '';
+        if (isSearchingChat.value) {
+            nextTick(() => {
+                // Focus logic can be uncommented if $refs.chatSearchInput is available (requires the file to be opened in a context that supports ref)
+                // if (isSearchingChat.value) {
+                //     this.$refs.chatSearchInput.focus();
+                // }
+            });
+        }
+    };
+
+    const cancelReplyEdit = () => {
+        replyingTo.value = null;
+        editingMsg.value = null;
+        newMessage.value = '';
+    };
+
+    const unpinMessage = () => {
+        if (activeChat.value) {
+            activeChat.value.pinnedMsgId = null;
+            saveData();
+        }
+    };
+
+    const openProfileModal = (userId) => {
+        viewingUser.value = users.value.find(u => u.id === userId) || null;
+        showChatInfo.value = false;
+        showSettings.value = false;
+    };
+
+    // --- CONTEXT MENUS & ACTIONS ---
+    const openMsgMenu = (msg, e, isContextMenu = false) => {
+        if (isMobile.value && !isContextMenu) {
+            // On mobile, tap should open reaction picker for simplicity
+            showReactionPicker.value = showReactionPicker.value === msg.id ? null : msg.id;
+            return;
+        }
+        
+        ctxMenu.show = true;
+        ctxMenu.x = e.clientX;
+        ctxMenu.y = e.clientY;
+        // Adjust position if it goes off-screen
+        const menuWidth = 200; // approximation
+        const menuHeight = 300; // approximation
+        if (e.clientX > window.innerWidth - menuWidth) ctxMenu.x = window.innerWidth - menuWidth - 10;
+        if (e.clientY > window.innerHeight - menuHeight) ctxMenu.y = window.innerHeight - menuHeight - 10;
+
+        ctxMenu.type = 'msg';
+        ctxMenu.data = msg;
+        showReactionPicker.value = null;
+    };
+
+    const openChatMenu = (e, chat) => {
+        ctxMenu.show = true;
+        ctxMenu.x = Math.min(e.clientX, window.innerWidth - 200);
+        ctxMenu.y = Math.min(e.clientY, window.innerHeight - 300);
+        ctxMenu.type = 'chat';
+        ctxMenu.data = chat;
+    };
+
+    const openChatActionMenu = (e, chat) => {
+        ctxMenu.show = true;
+        ctxMenu.x = Math.min(e.clientX, window.innerWidth - 200);
+        ctxMenu.y = Math.min(e.clientY, window.innerHeight - 200);
+        ctxMenu.type = 'chatActions';
+        ctxMenu.data = chat;
+    };
+
+    const ctxAction = (act) => {
+        const d = ctxMenu.data;
+        if (act === 'reply') replyingTo.value = d;
+        if (act === 'edit') {
+            newMessage.value = d.text;
+            editingMsg.value = d;
+        }
+        if (act === 'delete') {
+            if (!d.deletedFor) d.deletedFor = [];
+            d.deletedFor.push(currentUser.value.id); // Delete for me
+        }
+        if (act === 'deleteForAll') {
+            const idx = messages.value.findIndex(m => m.id === d.id);
+            if (idx !== -1) messages.value.splice(idx, 1);
+        }
+        if (act === 'pin') {
+            const c = chats.value.find(x => x.id === activeChatId.value);
+            c.pinnedMsgId = d.id;
+        }
+        saveData();
+        ctxMenu.show = false;
+        if (act === 'edit') {
+             nextTick(() => {
+                // Focus logic can be uncommented if $refs.chatInput is available
+                // this.$refs.chatInput.focus(); 
+            });
+        }
+    };
+
+    const chatAction = (act) => {
+        const c = ctxMenu.data;
+        if (act === 'pin') c.pinned = !c.pinned;
+        if (act === 'archive') {
+            if (c.type === 'saved') return alert('Нельзя отправить "Избранное" в архив.');
+            if (!c.archivedFor) c.archivedFor = [];
+            c.archivedFor.push(currentUser.value.id);
+        }
+        if (act === 'unarchive') {
+             if (c.archivedFor) {
+                const idx = c.archivedFor.indexOf(currentUser.value.id);
+                if (idx !== -1) c.archivedFor.splice(idx, 1);
+            }
+        }
+        if (act === 'deleteChat') {
+            if (!confirm(`Удалить чат "${c.name}"?`)) return;
+            const idx = chats.value.findIndex(x => x.id === c.id);
+            if (idx !== -1) chats.value.splice(idx, 1);
+            if (activeChatId.value === c.id) activeChatId.value = null;
+        }
+        if (act === 'clearHistory') {
+            if (!confirm(`Очистить историю чата "${c.name}"?`)) return;
+            messages.value = messages.value.filter(m => m.chatId !== c.id);
+            c.lastActivity = Date.now();
+            c.lastMessage = 'История очищена';
+        }
+        saveData();
+        ctxMenu.show = false;
+    };
+
+    // --- REACTIONS (П.3) ---
+    const currentReactionOptions = computed(() => {
+        return currentUser.value ? [...DEFAULT_SETTINGS.customReactions, ...currentUser.value.settings.customReactions] : DEFAULT_SETTINGS.customReactions;
+    });
+
+    const reactMsg = (emoji, msg) => {
+        const m = messages.value.find(x => x.id === msg.id);
+        if (!m) return;
+        
+        const currentUserId = currentUser.value.id;
+        const currentReactionKeys = Object.keys(m.reactions);
+
+        // Remove previous reaction by the user (if any)
+        currentReactionKeys.forEach(key => {
+            const idx = m.reactions[key].indexOf(currentUserId);
+            if (idx !== -1 && key !== emoji) {
+                m.reactions[key].splice(idx, 1);
+                if (m.reactions[key].length === 0) delete m.reactions[key];
+            }
+        });
+
+        // Check if user already reacted with this emoji
+        const userReactedWithThis = m.reactions[emoji] && m.reactions[emoji].includes(currentUserId);
+
+        if (userReactedWithThis) {
+            // Remove reaction
+            const idx = m.reactions[emoji].indexOf(currentUserId);
+            m.reactions[emoji].splice(idx, 1);
+            if (m.reactions[emoji].length === 0) delete m.reactions[emoji];
+        } else {
+            // Add reaction
+            // Check max 5 unique reactions limit
+            const uniqueReactions = Object.keys(m.reactions).filter(key => m.reactions[key].length > 0);
+            if (!m.reactions[emoji] && uniqueReactions.length >= 5) {
+                alert('Можно прикрепить только 5 разных реакций к одному сообщению.');
+                return;
+            }
+            
+            if (!m.reactions[emoji]) m.reactions[emoji] = [];
+            m.reactions[emoji].push(currentUserId);
+        }
+
+        saveData();
+        ctxMenu.show = false;
+        showReactionPicker.value = null;
+    };
+
+    const addReaction = (emoji) => { // (П.3) Модификация: теперь принимает эмодзи из списка
+        if (!currentUser.value) return;
+
+        const settings = currentUser.value.settings;
+        if (settings.customReactions.length >= 50) return alert('Достигнут лимит в 50 реакций.');
+        if (settings.customReactions.includes(emoji)) return; // Already added
+
+        settings.customReactions.push(emoji);
+        newReactionInput.value = '';
+        saveUser();
+    };
+
+    const removeReaction = (emoji) => { // (П.3)
+        if (!currentUser.value) return;
+        currentUser.value.settings.customReactions = currentUser.value.settings.customReactions.filter(r => r !== emoji);
+        saveUser();
+    };
+
+
+    // --- RESIZING ---
+    const startResize = (panel) => {
+        if (isMobile.value) return;
+        isResizing.value = panel;
+    };
+
+    const handleResize = (e) => {
+        if (!isResizing.value) return;
+        e.preventDefault();
+
+        if (isResizing.value === 'chatList') {
+            const newWidth = e.clientX;
+            const minWidth = 200;
+            const maxWidth = window.innerWidth - DEFAULT_RIGHT_PANEL_WIDTH - 200;
+            if (newWidth >= minWidth && newWidth <= maxWidth) {
+                chatListWidth.value = newWidth;
+            } else if (newWidth < minWidth) {
+                 chatListWidth.value = minWidth;
+            }
+        } else if (isResizing.value === 'rightPanel') {
+            const newWidth = window.innerWidth - e.clientX;
+            const minWidth = 200;
+            const maxWidth = window.innerWidth - chatListWidth.value - 200;
+            if (newWidth >= minWidth && newWidth <= maxWidth) {
+                rightPanelWidth.value = newWidth;
+            } else if (newWidth < minWidth) {
+                rightPanelWidth.value = minWidth;
+            }
+        }
+    };
+
+    const stopResize = () => {
+        isResizing.value = null;
+    };
+
+    // --- COMPUTED & HELPERS ---
+    const activeChat = computed(() => {
+        return chats.value.find(c => c.id === activeChatId.value);
+    });
+
+    const displayedChats = computed(() => { // (Req 2: Per-User Chat List)
+        if (!currentUser.value) return [];
+        const currentUserId = currentUser.value.id;
+
+        const filtered = chats.value
+            .filter(c => c.members.includes(currentUserId)) // Only show chats the user is in
+            .filter(c => {
+                const isInArchive = isArchived(c);
+                if (showArchived.value) return isInArchive;
+                return !isInArchive;
+            })
+            .filter(c => {
+                const name = c.type === 'saved' ? 'Избранное' : c.name;
+                return name.toLowerCase().includes(searchQuery.value.toLowerCase());
+            })
+            .map(c => {
+                // For DMs, show the other user's name/info
+                if (c.type === 'dm') {
+                    const otherMemberId = c.members.find(id => id !== currentUserId);
+                    const otherUser = users.value.find(u => u.id === otherMemberId);
+                    return {
+                        ...c,
+                        name: otherUser ? otherUser.name : 'Неизвестный пользователь',
+                        color: otherUser ? (c.color || '#5288c1') : '#5288c1',
+                        avatar: otherUser ? otherUser.avatar : null,
+                    };
+                }
+                return c;
+            })
+            .sort((a, b) => {
+                // Pinned chats first, then by last activity
+                const aPinned = a.pinned && !showArchived.value;
+                const bPinned = b.pinned && !showArchived.value;
+                if (aPinned && !bPinned) return -1;
+                if (!aPinned && bPinned) return 1;
+                return b.lastActivity - a.lastActivity;
+            });
+            
+        return filtered;
+    });
+
+    const archivedChatsCount = computed(() => {
+        if (!currentUser.value) return 0;
+        return chats.value.filter(c => isArchived(c)).length;
+    });
+
+    const filteredMessages = computed(() => {
+        if (!activeChatId.value) return [];
+        const currentUserId = currentUser.value.id;
+
+        let msgs = messages.value
+            .filter(m => m.chatId === activeChatId.value)
+            .filter(m => !m.deletedFor.includes(currentUserId))
+            .sort((a, b) => a.timestamp - b.timestamp);
+
+        if (isSearchingChat.value && chatSearchQuery.value) {
+             msgs = msgs.filter(m => msgMatchesSearch(m));
+        }
+
+        return msgs;
+    });
+    
+    // (П.4) Функция для рендеринга текста с кликабельными ссылками
+    const renderMessageText = (text) => {
+        if (!text) return '';
+        // Регулярное выражение для поиска URL
+        const urlRegex = /(\b(https?|ftp|file):\/\/[-A-Z0-9+&@#\/%?=~_|!:,.;]*[-A-Z0-9+&@#\/%=~_|])/ig;
+        
+        // Замена URL на HTML-тег с нужным стилем
+        return text.replace(urlRegex, (url) => {
+            // text-xs - маленький текст, underline - подчеркивание, hover:text-[#5288c1] - эффект при наведении
+            // break-all - для переноса длинных ссылок
+            // onclick="event.stopPropagation();" - предотвращает открытие меню по клику на ссылку
+            return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-[#a0c2e8] text-xs underline break-all hover:text-[#5288c1]" onclick="event.stopPropagation();">
+                        ${url}
+                    </a>`;
+        });
+    };
+
+    const getUserName = (id) => {
+        const user = users.value.find(u => u.id === id);
+        return user ? user.name : 'Unknown';
+    };
+
+    const getInitials = (name) => {
+        return name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2);
+    };
+
+    const formatTime = (timestamp) => {
+        return new Date(timestamp).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    };
+
+    const getReplyName = (id) => {
+        const m = messages.value.find(x => x.id === id);
+        return m ? getUserName(m.senderId) : '';
+    };
+
+    const getReplyText = (id) => {
+        const m = messages.value.find(x=>x.id===id);
+        if(!m) return '';
+        if(m.type === 'text') return m.text;
+        if(m.type === 'image') return '[Фото] ' + m.text;
+        return `[${m.type}]`;
+    };
+
+    const getLastMessagePreview = (chat) => {
+        const msgs = messages.value.filter(m => m.chatId === chat.id);
+        const lastMsg = msgs.sort((a,b) => b.timestamp - a.timestamp)[0];
+        if (!lastMsg) return 'Нет сообщений';
+        
+        // Remove deleted messages from preview
+        if (lastMsg.deletedFor.includes(currentUser.value.id)) {
+            const secondLastMsg = msgs.filter(m => m.id !== lastMsg.id).sort((a,b) => b.timestamp - a.timestamp)[0];
+            if (secondLastMsg) {
+                return getLastMessagePreview({ ...chat, lastMessage: secondLastMsg.text || `[${secondLastMsg.type}]` });
+            }
+            return 'Нет сообщений';
+        }
+
+        if (lastMsg.type === 'text') return lastMsg.text;
+        if (lastMsg.type === 'image') return '[Фото]';
+        if (lastMsg.type === 'voice') return '[Голосовое]';
+        if (lastMsg.type === 'sticker') return '[Стикер]';
+        if (lastMsg.type === 'file') return `[Файл: ${lastMsg.fileName || 'Документ'}]`;
+        if (lastMsg.type === 'service') return lastMsg.text;
+
+        return '...';
+    };
+
+    const isLastMsgMine = (chat) => {
+        const msgs = messages.value.filter(m => m.chatId === chat.id);
+        const lastMsg = msgs.sort((a,b) => b.timestamp - a.timestamp)[0];
+        if (!lastMsg) return false;
+        return lastMsg.senderId === currentUser.value.id;
+    };
+
+    const getChatUserId = (chat) => {
+        if (chat.type === 'dm') {
+            return chat.members.find(id => id !== currentUser.value.id);
+        }
+        return chat.adminId; // For group/channel/saved, just return admin/self ID for avatar click
+    };
+
+    const getLastTime = (chat) => {
+        return new Date(chat.lastActivity).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    };
+
+    const msgMatchesSearch = (msg) => {
+        if (msg.type === 'service') return false;
+        const query = chatSearchQuery.value.toLowerCase();
+        return (msg.text && msg.text.toLowerCase().includes(query)) ||
+               (msg.fileName && msg.fileName.toLowerCase().includes(query));
+    };
+
+
+    createApp({
+        setup() {
+            return {
+                // Data
+                currentUser, users, savedSessions, isRegistering, authForm, authMethod, authError, awaitingCode,
+                // Auth Methods
+                toggleAuthMode, sendCode, verifyCode, quickLogin, logout, addNewAccount, saveUser, uploadAvatar, resetChatSettings,
+                // Chat State
+                activeChat, activeChatId,
+                // UI State
+                showSettings, showChatInfo, viewingUser, showCreateMenu, newChatName, newChatType, contactSearch, contactSearchError, inviteHandle, inviteUser, kickUser,
+                // Messaging
+                filteredMessages, newMessage, sendMessage, handleFileUpload,
+                // Context Menus
+                ctxMenu, openMsgMenu, openChatMenu, openChatActionMenu, ctxAction, chatAction, reactMsg,
+                // Reply/Edit
+                replyingTo, editingMsg, cancelReplyEdit,
+                // Search
+                searchQuery, chatSearchQuery, isSearchingChat, toggleChatSearch,
+                // Voice
+                isRecording, startRecording, stopRecording, playVoice, playingVoiceId,
+                // Stickers
+                stickers, showStickers, sendSticker,
+                // Misc Actions
+                scrollToMessage, unpinMessage,
+                // Helpers
+                openChat, openSettings,
+                displayedChats, archivedChatsCount, showArchived, settingsTab: ref('profile'),
+                getUserName, getInitials, formatTime, getReplyName, getReplyText, msgMatchesSearch, getChatUserId, getLastTime, getLastMessagePreview, isLastMsgMine,
+                startDirectChatFromProfile, startDirectChat,
+                // New features
+                isMobile, viewingMedia, openMedia, startResize,
+                chatListWidth, rightPanelWidth,
+                SUGGESTED_REACTIONS, newReactionInput, addReaction, removeReaction, currentReactionOptions, showReactionPicker,
+                isArchived, // Helper for archive
+                renderMessageText, // (П.4)
+            };
+        }
+    }).mount('#app');
+</script>
+</body>
+</html>
